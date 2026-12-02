@@ -1,58 +1,99 @@
---[[ Harbor Havoc coin panel - protected build ]]
--- same two buttons, same drag anywhere, same X to chip. protection only.
+--[[ Harbor Havoc coin panel - protected, getgenv safe ]]
+-- same two buttons, same drag anywhere, same X to chip.
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
 
-local VER = "1.2"
+local VER = "1.3"
 local TAG = "[harborcoins]"
-local SILENT = true
 local ERRS = 0
-local LASTERR = ""
-local LAYER = "boot"
+local STEP = "start"
+
+-- never assume getgenv exists, and never let it throw
+local function getEnv()
+    local ok, env = pcall(function()
+        if getgenv then return getgenv() end
+        return nil
+    end)
+    if ok and type(env) == "table" then return env end
+    return _G
+end
+local ENV = getEnv()
 
 local function log(msg)
-    pcall(function() print(TAG .. " [" .. LAYER .. "] " .. tostring(msg)) end)
+    pcall(function() print(TAG .. " [" .. STEP .. "] " .. tostring(msg)) end)
 end
 
-local function note(err)
+local function fail(err)
     ERRS = ERRS + 1
-    LASTERR = tostring(err)
-    log("swallowed: " .. LASTERR)
+    log("swallowed: " .. tostring(err))
 end
 
--- wraps a callback so a thrown error can never kill a connection
 local function guard(fn)
     return function(...)
         local packed = table.pack(pcall(fn, ...))
-        if not packed[1] then
-            note(packed[2])
-        end
+        if not packed[1] then fail(packed[2]) end
         return table.unpack(packed, 2, packed.n)
     end
 end
 
--- single instance, the old one is torn down first
-if getgenv().HARBORCOINS then
-    pcall(function() getgenv().HARBORCOINS.destroy() end)
+if ENV.HARBORCOINS then
+    pcall(function() ENV.HARBORCOINS.destroy() end)
 end
 
--- every element registers a repair routine so the guardian can rebuild it
 local REPAIR = {}
-local function registerRepair(name, fn)
-    REPAIR[name] = fn
-end
-
+local function onRepair(name, fn) REPAIR[name] = fn end
 local function repairAll()
     for name, fn in pairs(REPAIR) do
         local ok = pcall(fn)
-        if not ok then note("repair failed: " .. name) end
+        if not ok then fail("repair " .. name) end
     end
 end
 
-local function boot()
-    LAYER = "boot"
+-- a stamp frame built from nothing but a Frame and a TextLabel,
+-- so even a total UI failure leaves something to look at
+local CORE = nil
+do
+    local ok, res = pcall(function()
+        if gethui then return gethui() end
+        return nil
+    end)
+    if ok and res then CORE = res end
+end
+if not CORE then
+    CORE = (pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui")) or nil
+end
+if not CORE then CORE = game:GetService("Players") end
+
+local stampGui = Instance.new("ScreenGui")
+stampGui.IgnoreGuiInset = true
+stampGui.ResetOnSpawn = false
+stampGui.DisplayOrder = 870
+pcall(function() stampGui.Parent = CORE end)
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(stampGui) end end)
+pcall(function() if protectgui then protectgui(stampGui) end end)
+
+local stamp = Instance.new("TextLabel")
+stamp.Size = UDim2.new(0, 260, 0, 18)
+stamp.Position = UDim2.new(0, 16, 0, 76)
+stamp.BackgroundColor3 = Color3.fromRGB(10, 11, 14)
+stamp.BackgroundTransparency = 0.15
+stamp.BorderSizePixel = 0
+stamp.Text = " harborcoins v" .. VER .. " booting"
+stamp.TextColor3 = Color3.fromRGB(120, 220, 255)
+stamp.TextXAlignment = Enum.TextXAlignment.Left
+stamp.Font = Enum.Font.Code
+stamp.TextSize = 11
+stamp.Parent = stampGui
+
+local function stampSay(text, colour)
+    pcall(function()
+        stamp.Text = " " .. tostring(text)
+        stamp.TextColor3 = colour or Color3.fromRGB(120, 220, 255)
+    end)
+end
+
+local function build()
     local LP = Players.LocalPlayer
     local waited = 0
     while not LP and waited < 80 do
@@ -60,16 +101,12 @@ local function boot()
         LP = Players.LocalPlayer
         waited = waited + 1
     end
-    if not LP then error("no LocalPlayer after 8s") end
+    if not LP then error("no LocalPlayer after 8 seconds") end
+
+    STEP = "remotes"
     local R = RS:FindFirstChild("Remotes")
 
-    local ST = {
-        alive = true,
-        busy = false,
-        busyAt = 0,
-        farm = nil,
-        heartbeat = 0,
-    }
+    local ST = { alive = true, busy = false, busyAt = 0, farm = nil, beat = 0 }
 
     local BG = Color3.fromRGB(14, 15, 20)
     local FG = Color3.fromRGB(232, 236, 242)
@@ -84,28 +121,24 @@ local function boot()
         if not ls then return nil end
         return ls:FindFirstChild(name)
     end
-
     local function val(name)
         local s = statOf(name)
         if not s then return -1 end
         return s.Value
     end
-
     local function moneyName()
         for _, n in ipairs({ "Score", "Coins", "Money", "Cash" }) do
             if statOf(n) then return n end
         end
         return nil
     end
-
     local function gemName()
         for _, n in ipairs({ "Gem", "Gems", "Diamond", "Diamonds", "Crystal" }) do
             if statOf(n) then return n end
         end
         return nil
     end
-
-    local function safeFire(remote, ...)
+    local function fire(remote, ...)
         if not remote then return false end
         return pcall(function()
             if remote:IsA("RemoteFunction") then
@@ -116,50 +149,21 @@ local function boot()
         end)
     end
 
-    -- gui
-    LAYER = "gui"
-    local CORE = (gethui and gethui()) or game:GetService("CoreGui")
+    STEP = "gui"
     local gui = Instance.new("ScreenGui")
     gui.Name = "HARBORCOINS"
     gui.IgnoreGuiInset = true
     gui.ResetOnSpawn = false
     gui.DisplayOrder = 860
-
-    local function attachGui()
-        local ok = pcall(function() gui.Parent = CORE end)
-        if not ok or not gui.Parent then
-            pcall(function() gui.Parent = game:GetService("CoreGui") end)
-        end
-    end
-
-    for _ = 1, 10 do
-        attachGui()
-        if gui.Parent then break end
-        task.wait(0.15)
-    end
+    pcall(function() gui.Parent = CORE end)
     pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
     pcall(function() if protectgui then protectgui(gui) end end)
-    registerRepair("gui", attachGui)
+    onRepair("gui", function()
+        if gui and gui.Parent ~= CORE then pcall(function() gui.Parent = CORE end) end
+    end)
 
-    local function corner(inst, radius)
-        local c = Instance.new("UICorner")
-        c.CornerRadius = radius
-        c.Parent = inst
-        return c
-    end
-
-    local function stroke(inst, colour, thickness, transparency)
-        local s = Instance.new("UIStroke")
-        s.Color = colour
-        s.Thickness = thickness
-        s.Transparency = transparency or 0
-        s.Parent = inst
-        return s
-    end
-
-    LAYER = "panel"
+    STEP = "panel"
     local box = Instance.new("Frame")
-    box.Name = "Box"
     box.Size = UDim2.new(0, 220, 0, 250)
     box.Position = UDim2.new(0, 16, 0, 100)
     box.BackgroundColor3 = BG
@@ -167,10 +171,15 @@ local function boot()
     box.BorderSizePixel = 0
     box.Active = true
     box.Parent = gui
-    corner(box, UDim.new(0, 14))
-    local boxStroke = stroke(box, Color3.fromRGB(70, 78, 92), 1, 0.5)
-
-    registerRepair("box", function()
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 14)
+    bc.Parent = box
+    local bs = Instance.new("UIStroke")
+    bs.Color = Color3.fromRGB(70, 78, 92)
+    bs.Thickness = 1
+    bs.Transparency = 0.5
+    bs.Parent = box
+    onRepair("box", function()
         if box and box.Parent ~= gui then box.Parent = gui end
     end)
 
@@ -196,14 +205,16 @@ local function boot()
     xBtn.Font = Enum.Font.GothamBold
     xBtn.AutoButtonColor = false
     xBtn.Parent = box
-    corner(xBtn, UDim.new(0, 7))
+    local xc = Instance.new("UICorner")
+    xc.CornerRadius = UDim.new(0, 7)
+    xc.Parent = xBtn
 
     local stats = Instance.new("TextLabel")
     stats.Size = UDim2.new(1, -24, 0, 34)
     stats.Position = UDim2.new(0, 12, 0, 32)
     stats.BackgroundColor3 = Color3.fromRGB(9, 10, 13)
     stats.BorderSizePixel = 0
-    stats.Text = " reading stats"
+    stats.Text = " reading"
     stats.TextColor3 = Color3.fromRGB(150, 200, 170)
     stats.TextXAlignment = Enum.TextXAlignment.Left
     stats.TextYAlignment = Enum.TextYAlignment.Top
@@ -211,8 +222,11 @@ local function boot()
     stats.Font = Enum.Font.Code
     stats.TextSize = 10
     stats.Parent = box
-    corner(stats, UDim.new(0, 8))
+    local sc = Instance.new("UICorner")
+    sc.CornerRadius = UDim.new(0, 8)
+    sc.Parent = stats
 
+    STEP = "buttons"
     local function makeButton(text, y, colour, handler)
         local b = Instance.new("TextButton")
         b.Size = UDim2.new(1, -24, 0, 56)
@@ -225,7 +239,9 @@ local function boot()
         b.TextSize = 14
         b.AutoButtonColor = false
         b.Parent = box
-        corner(b, UDim.new(0, 11))
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 11)
+        c.Parent = b
         b.MouseButton1Click:Connect(guard(handler))
         return b
     end
@@ -237,7 +253,7 @@ local function boot()
     noteLbl.Size = UDim2.new(1, -24, 0, 40)
     noteLbl.Position = UDim2.new(0, 12, 0, 136)
     noteLbl.BackgroundTransparency = 1
-    noteLbl.Text = " tap to load remotes"
+    noteLbl.Text = " loading"
     noteLbl.TextColor3 = MUT
     noteLbl.TextXAlignment = Enum.TextXAlignment.Center
     noteLbl.TextYAlignment = Enum.TextYAlignment.Top
@@ -258,13 +274,14 @@ local function boot()
     chip.AutoButtonColor = false
     chip.Visible = false
     chip.Parent = gui
-    corner(chip, UDim.new(1, 0))
-    registerRepair("chip", function()
+    local cc = Instance.new("UICorner")
+    cc.CornerRadius = UDim.new(1, 0)
+    cc.Parent = chip
+    onRepair("chip", function()
         if chip and chip.Parent ~= gui then chip.Parent = gui end
     end)
 
-    LAYER = "drag"
-    -- the whole box is the handle, no move button
+    STEP = "drag"
     local function drag(frame)
         local held = false
         local startPos = nil
@@ -297,7 +314,6 @@ local function boot()
             end
         end))
     end
-
     drag(box)
     drag(chip)
 
@@ -306,83 +322,79 @@ local function boot()
         chip.Visible = true
         chip.Position = UDim2.new(0, box.Position.X.Offset, 0, box.Position.Y.Offset)
     end))
-
     chip.MouseButton1Click:Connect(guard(function()
         chip.Visible = false
         box.Visible = true
         box.Position = UDim2.new(0, chip.Position.X.Offset, 0, chip.Position.Y.Offset)
     end))
 
-    local function setNote(text, colour)
+    local function say(text, colour)
         pcall(function()
             noteLbl.Text = text
             noteLbl.TextColor3 = colour or MUT
         end)
     end
 
-    LAYER = "detect"
-    local function findPayingRemote()
-        local candidates = {}
-        local claimMission = R and R:FindFirstChild("ClaimMission")
-        local claimBonus = R and R:FindFirstChild("ClaimBonus")
-
-        if claimMission then
-            table.insert(candidates, { remote = claimMission, arg = nil, label = "ClaimMission()" })
+    STEP = "detect"
+    local function findPayer()
+        local list = {}
+        local cm = R and R:FindFirstChild("ClaimMission")
+        local cb = R and R:FindFirstChild("ClaimBonus")
+        if cm then
+            table.insert(list, { remote = cm, arg = nil, label = "ClaimMission()" })
             for i = 1, 8 do
-                table.insert(candidates, { remote = claimMission, arg = i, label = "ClaimMission(" .. i .. ")" })
+                table.insert(list, { remote = cm, arg = i, label = "ClaimMission(" .. i .. ")" })
             end
         end
-        if claimBonus then
-            table.insert(candidates, { remote = claimBonus, arg = nil, label = "ClaimBonus()" })
+        if cb then
+            table.insert(list, { remote = cb, arg = nil, label = "ClaimBonus()" })
             for i = 1, 6 do
-                table.insert(candidates, { remote = claimBonus, arg = i, label = "ClaimBonus(" .. i .. ")" })
+                table.insert(list, { remote = cb, arg = i, label = "ClaimBonus(" .. i .. ")" })
             end
         end
-
         local moneyStat = moneyName()
-        for _, candidate in ipairs(candidates) do
+        for _, entry in ipairs(list) do
             if not ST.alive then return nil end
             local before = val(moneyStat)
-            safeFire(candidate.remote, candidate.arg)
+            fire(entry.remote, entry.arg)
             task.wait(0.28)
-            safeFire(candidate.remote, candidate.arg)
+            fire(entry.remote, entry.arg)
             task.wait(0.5)
-            local gained = val(moneyStat) - before
-            if gained > 0 then
-                return candidate
+            if val(moneyStat) - before > 0 then
+                return entry
             end
         end
         return nil
     end
 
-    LAYER = "bootcheck"
+    STEP = "prepare"
     local function prepare()
         local moneyStat = moneyName()
         local gemStat = gemName()
         stats.Text = " money: " .. (moneyStat or "none") .. "  gem: " .. (gemStat or "none")
         if not moneyStat then
-            setNote("no money stat found", WARN)
+            say("no money stat found", WARN)
             return
         end
-        setNote("loading...", Color3.fromRGB(150, 200, 170))
-        local hit = findPayingRemote()
+        say("testing remotes...", Color3.fromRGB(150, 200, 170))
+        local hit = findPayer()
         if hit then
             ST.farm = hit
-            setNote("ready - " .. hit.label, OK)
+            say("ready - " .. hit.label, OK)
         else
-            setNote("no paying remote yet", WARN)
+            say("no paying remote yet", WARN)
         end
     end
 
-    LAYER = "give"
+    STEP = "give"
     local function give(statName, button, label)
         if ST.busy then return end
         if not ST.farm then
-            setNote("still loading", WARN)
+            say("still loading", WARN)
             return
         end
         if not statName then
-            setNote(label .. " stat missing in this game", WARN)
+            say(label .. " stat missing", WARN)
             return
         end
         ST.busy = true
@@ -391,7 +403,7 @@ local function boot()
         local originalText = button.Text
         local tries = 0
         while ST.alive and tries < 240 do
-            safeFire(ST.farm.remote, ST.farm.arg)
+            fire(ST.farm.remote, ST.farm.arg)
             tries = tries + 1
             if tries % 4 == 0 then
                 task.wait(0.1)
@@ -400,8 +412,7 @@ local function boot()
                 if gained >= 1000 then break end
             end
         end
-        local total = val(statName) - before
-        button.Text = label .. " +" .. total
+        button.Text = label .. " +" .. (val(statName) - before)
         task.wait(0.6)
         button.Text = originalText
         ST.busy = false
@@ -410,18 +421,17 @@ local function boot()
     moneyBtn.MouseButton1Click:Connect(guard(function()
         give(moneyName(), moneyBtn, "MONEY")
     end))
-
     gemBtn.MouseButton1Click:Connect(guard(function()
         give(gemName(), gemBtn, "GEM")
     end))
 
-    LAYER = "loops"
+    STEP = "loops"
     local function supervise(name, body)
         task.spawn(function()
             while ST.alive do
                 local ok = pcall(body)
                 if not ok and ST.alive then
-                    note(name .. " loop died")
+                    fail(name .. " loop died")
                     task.wait(0.6)
                 else
                     task.wait(0.05)
@@ -430,62 +440,58 @@ local function boot()
         end)
     end
 
-    -- live stat reader
     supervise("stats", function()
         local moneyStat = moneyName()
         local gemStat = gemName()
-        local moneyText = "none"
-        local gemText = "none"
-        if moneyStat then moneyText = tostring(val(moneyStat)) end
-        if gemStat then gemText = tostring(val(gemStat)) end
-        stats.Text = " money: " .. moneyText .. "  gem: " .. gemText
+        stats.Text = " money: " .. (moneyStat and tostring(val(moneyStat)) or "none")
+            .. "  gem: " .. (gemStat and tostring(val(gemStat)) or "none")
         task.wait(0.4)
     end)
 
-    -- guardian: puts the gui back, un-hides it, heals the error budget
     supervise("guardian", function()
-        ST.heartbeat = ST.heartbeat + 1
-        if not gui.Parent then attachGui() end
+        ST.beat = ST.beat + 1
+        if not gui.Parent then pcall(function() gui.Parent = CORE end) end
         if not box.Visible and not chip.Visible then box.Visible = true end
         if ERRS > 22 then
             ERRS = 0
             ST.busy = false
             moneyBtn.Text = "MONEY +1000"
             gemBtn.Text = "GEM +1000"
-            setNote("recovered", OK)
+            say("recovered", OK)
         end
-        if ST.heartbeat % 6 == 0 then repairAll() end
-        if ST.heartbeat % 10 == 0 and noteLbl.Text == "" then setNote("ok", MUT) end
+        if ST.beat % 6 == 0 then repairAll() end
         task.wait(0.5)
     end)
 
-    -- watchdog: a stuck burst can never lock the buttons forever
     supervise("watchdog", function()
         if ST.busy and os.clock() - ST.busyAt > 12 then
             ST.busy = false
             moneyBtn.Text = "MONEY +1000"
             gemBtn.Text = "GEM +1000"
-            setNote("unlocked", OK)
+            say("unlocked", OK)
         end
         task.wait(0.7)
     end)
 
     LP.CharacterAdded:Connect(guard(function()
         ST.busy = false
-        setNote("ok", MUT)
+        say("ok", MUT)
     end))
 
-    LAYER = "ready"
+    STEP = "ready"
     local function destroy()
         ST.alive = false
         ST.busy = false
         pcall(function() gui:Destroy() end)
-        getgenv().HARBORCOINS = nil
+        pcall(function() stampGui:Destroy() end)
+        ENV.HARBORCOINS = nil
         log("unloaded")
     end
+    ENV.HARBORCOINS = { destroy = destroy, version = VER }
 
-    getgenv().HARBORCOINS = { destroy = destroy, version = VER }
-    setNote("ok", MUT)
+    say("ok", MUT)
+    stampSay("loaded v" .. VER .. " - panel should be on the left", OK)
+    task.delay(4, function() pcall(function() stamp.Visible = false end) end)
     task.spawn(function()
         task.wait(1)
         pcall(prepare)
@@ -493,13 +499,14 @@ local function boot()
     log("loaded v" .. VER)
 end
 
-LAYER = "entry"
-local ok, err = xpcall(boot, function(e)
-    note(e)
+STEP = "entry"
+stampSay("building...")
+local ok, err = xpcall(build, function(e)
+    fail(e)
     return e
 end)
 
 if not ok then
-    log("boot failed: " .. tostring(err))
-    task.delay(1, function() pcall(boot) end)
+    stampSay("BUILD FAILED: " .. tostring(err), Color3.fromRGB(255, 130, 130))
+    log("build failed: " .. tostring(err))
 end
